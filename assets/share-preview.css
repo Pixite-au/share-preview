@@ -1,0 +1,8 @@
+.sp-box.is-busy { opacity: .6; }
+.sp-box .sp-url { font-family: monospace; font-size: 12px; }
+.sp-box .sp-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sp-box .sp-status { color: #50575e; }
+.sp-box .sp-change summary { cursor: pointer; margin: 8px 0; }
+.sp-box .sp-danger { margin-top: 12px; }
+.sp-box .sp-error { color: #50575e; border-left: 3px solid #dba617; padding-left: 8px; }
+.sp-box select, .sp-box input[type="date"] { max-width: 100%; }
