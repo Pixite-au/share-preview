@@ -2,19 +2,20 @@
 /**
  * Plugin Name:       Share Preview
  * Description:       Share a link to an unpublished post, page or custom post type. Each link has its own expiry, or none, and can be revoked at any time.
- * Version:           1.2.0
+ * Version:           1.3.0
  * Requires at least: 6.5
  * Requires PHP:      8.0
  * Author:            Pixite
  * License:           GPL-2.0-or-later
  * Text Domain:       share-preview
+ * Update URI:        https://github.com/Pixite-au/share-preview
  */
 
 defined( 'ABSPATH' ) || exit;
 
 final class Share_Preview {
 
-	const VERSION      = '1.2.0';
+	const VERSION      = '1.3.0';
 	const OPTION       = 'share_preview_settings';
 	const META_TOKEN   = '_share_preview_token';
 	const META_EXPIRES = '_share_preview_expires'; // Unix timestamp. 0 means never.
@@ -756,8 +757,9 @@ final class Share_Preview {
 		// All in One SEO.
 		add_filter( 'aioseo_canonical_url', '__return_empty_string', 999 );
 		add_filter( 'aioseo_robots_meta', static fn() => array( 'noindex' => 'noindex', 'nofollow' => 'nofollow', 'noarchive' => 'noarchive' ), 999 );
-		// SEOPress.
+		// SEOPress. It prints its own robots tag ("index, follow" by default), so drop it and keep ours.
 		add_filter( 'seopress_titles_canonical', '__return_empty_string', 999 );
+		add_filter( 'seopress_titles_robots', '__return_empty_string', 999 );
 	}
 
 	private static function send_robots_header(): void {
@@ -805,6 +807,9 @@ final class Share_Preview {
 		);
 	}
 }
+
+require_once __DIR__ . '/includes/class-share-preview-updater.php';
+Share_Preview_Updater::init( __FILE__, Share_Preview::VERSION );
 
 register_activation_hook( __FILE__, array( 'Share_Preview', 'activate' ) );
 register_deactivation_hook( __FILE__, array( 'Share_Preview', 'deactivate' ) );

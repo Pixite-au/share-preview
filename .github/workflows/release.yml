@@ -1,0 +1,35 @@
+# Push a tag like v1.3.0 and this builds share-preview.zip and attaches it
+# to a GitHub release. WordPress sites running the plugin then see the update.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the plugin version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          header=$(grep -m1 '^ \* Version:' share-preview.php | awk '{print $3}')
+          constant=$(grep -m1 "const VERSION" share-preview.php | sed -E "s/.*'([^']+)'.*/\1/")
+          echo "tag=$tag header=$header constant=$constant"
+          [ "$tag" = "$header" ] && [ "$tag" = "$constant" ] || { echo "Tag, Version header and VERSION constant must all match."; exit 1; }
+
+      - name: Build the zip
+        run: |
+          mkdir -p build/share-preview
+          cp -r share-preview.php uninstall.php README.md assets includes build/share-preview/
+          cd build && zip -qr ../share-preview.zip share-preview
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" share-preview.zip --title "$GITHUB_REF_NAME" --generate-notes

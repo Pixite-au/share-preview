@@ -15,7 +15,7 @@ It replaces Public Post Preview, whose links expire on a timer that's shared by 
 - **Safe with duplicate-post plugins.** A copy of a post doesn't inherit the original's link.
 - **Any post type.** Choose which types get previews in **Settings → Share Preview**. Only types with public pages are listed.
 - **See every link.** **Tools → Shared previews** lists every live link on the site, with a button to turn each one off.
-- **No canonical tag.** Previews don't claim an address, so nothing points search engines at a draft. Yoast, Rank Math, All in One SEO and SEOPress are told to leave the canonical and robots tags off too.
+- **No canonical tag.** Previews don't claim an address, so nothing points search engines at a draft. Yoast, Rank Math, All in One SEO and SEOPress are told to leave the canonical off and not print their own robots tag.
 - **Kept out of search engines.** Preview pages send `noindex, nofollow, noarchive`, both in the page and as an `X-Robots-Tag` header, and tell caches not to store them.
 
 ## Using it
@@ -23,6 +23,22 @@ It replaces Public Post Preview, whose links expire on a timer that's shared by 
 1. Save a draft.
 2. In the editor sidebar, find **Share preview**, pick an expiry and click **Create link**.
 3. Click **Copy link** and send it.
+
+## Updates
+
+Share Preview updates itself from this GitHub repo, like any other plugin. When a new version is released, **Plugins** shows "There is a new version of Share Preview available" with an **Update now** link. Automatic updates work too.
+
+WordPress checks every 12 hours. To check straight away, click **Check for updates** under Share Preview on the Plugins screen.
+
+Version 1.3 is the first version with this, so sites on 1.2 or earlier need one manual upload of the zip.
+
+### Releasing a new version (for developers)
+
+1. Bump the version in both places in `share-preview.php`: the `Version:` header and `const VERSION`.
+2. Merge to `main`, then tag and push: `git tag v1.4.0 && git push origin v1.4.0`
+3. The Release workflow builds `share-preview.zip` and attaches it to a GitHub release. Sites see the update within 12 hours.
+
+The workflow stops if the tag and the two version numbers don't match.
 
 ## Moving from Public Post Preview
 
