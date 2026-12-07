@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Share Preview
  * Description:       Share a link to an unpublished post, page or custom post type. Each link has its own expiry, or none, and can be revoked at any time.
- * Version:           1.0.0
+ * Version:           1.1.0
  * Requires at least: 6.5
  * Requires PHP:      8.0
  * Author:            Pixite
@@ -14,11 +14,13 @@ defined( 'ABSPATH' ) || exit;
 
 final class Share_Preview {
 
-	const VERSION      = '1.0.0';
+	const VERSION      = '1.1.0';
 	const OPTION       = 'share_preview_settings';
 	const META_TOKEN   = '_share_preview_token';
 	const META_EXPIRES = '_share_preview_expires'; // Unix timestamp. 0 means never.
+	const META_LIVE    = '_share_preview_published_code'; // Kept after publishing, only to redirect old links.
 	const QUERY_VAR    = 'sp';
+	const CODE_LENGTH  = 12;
 
 	/** Statuses a preview can be shown for. Published posts redirect to their real URL. */
 	const PREVIEW_STATUSES = array( 'draft', 'pending', 'future' );
@@ -37,8 +39,13 @@ final class Share_Preview {
 		add_filter( 'display_post_states', array( __CLASS__, 'post_state' ), 10, 2 );
 		add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), array( __CLASS__, 'plugin_links' ) );
 
+		add_action( 'init', array( __CLASS__, 'add_rewrite_rule' ) );
+		add_action( 'update_option_' . self::OPTION, array( __CLASS__, 'settings_changed' ), 10, 2 );
+		add_action( 'add_option_' . self::OPTION, static fn() => delete_option( 'rewrite_rules' ) );
+
 		if ( ! is_admin() ) {
 			add_filter( 'query_vars', array( __CLASS__, 'query_vars' ) );
+			add_filter( 'request', array( __CLASS__, 'resolve_request' ) );
 			add_action( 'pre_get_posts', array( __CLASS__, 'maybe_preview' ) );
 		}
 	}
@@ -55,6 +62,7 @@ final class Share_Preview {
 			array(
 				'post_types'   => self::viewable_post_types(),
 				'default_days' => 7,
+				'base'         => 'preview',
 			)
 		);
 	}
@@ -94,9 +102,12 @@ final class Share_Preview {
 		$types   = array_values( array_intersect( array_map( 'sanitize_key', (array) ( $input['post_types'] ?? array() ) ), $allowed ) );
 		$days    = $input['default_days'] ?? '7';
 
+		$base    = sanitize_title( (string) ( $input['base'] ?? '' ) );
+
 		return array(
 			'post_types'   => $types,
 			'default_days' => 'never' === $days ? 0 : max( 1, min( 365, absint( $days ) ) ),
+			'base'         => '' === $base ? 'preview' : $base,
 		);
 	}
 
@@ -150,6 +161,16 @@ final class Share_Preview {
 								<?php endforeach; ?>
 								<p class="description"><?php esc_html_e( 'Turn previews on for these types. Only types with public pages are listed.', 'share-preview' ); ?></p>
 							</fieldset>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="sp-base"><?php esc_html_e( 'Link address', 'share-preview' ); ?></label></th>
+						<td>
+							<code><?php echo esc_html( trailingslashit( home_url() ) ); ?></code><input type="text" id="sp-base" class="regular-text" style="width:10em" name="<?php echo esc_attr( self::OPTION ); ?>[base]" value="<?php echo esc_attr( (string) $settings['base'] ); ?>"><code>/post-slug-code</code>
+							<p class="description"><?php esc_html_e( 'The word at the start of every preview link. Changing it changes every existing link.', 'share-preview' ); ?></p>
+							<?php if ( ! get_option( 'permalink_structure' ) ) : ?>
+								<p class="description"><?php esc_html_e( 'Your site uses plain permalinks, so links look like ?sp=post-slug-code instead.', 'share-preview' ); ?></p>
+							<?php endif; ?>
 						</td>
 					</tr>
 					<tr>
@@ -233,10 +254,20 @@ final class Share_Preview {
 	}
 
 	public static function create_link( int $post_id, int $expires ): string {
-		$token = bin2hex( random_bytes( 16 ) );
+		$token = self::new_code();
 		update_post_meta( $post_id, self::META_TOKEN, $token );
 		update_post_meta( $post_id, self::META_EXPIRES, $expires );
 		return $token;
+	}
+
+	/** A random code of lowercase letters and digits, about 62 bits. */
+	public static function new_code(): string {
+		$chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+		$code  = '';
+		for ( $i = 0; $i < self::CODE_LENGTH; $i++ ) {
+			$code .= $chars[ random_int( 0, 35 ) ];
+		}
+		return $code;
 	}
 
 	public static function revoke_link( int $post_id ): void {
@@ -245,28 +276,48 @@ final class Share_Preview {
 	}
 
 	/**
-	 * The shareable URL. Uses the plain ?p= form so it works for drafts,
-	 * which don't have a pretty permalink yet.
+	 * The readable part of the link: the post's slug, or its title for
+	 * drafts that don't have a slug yet.
 	 */
+	public static function link_slug( WP_Post $post ): string {
+		$slug = $post->post_name ?: sanitize_title( $post->post_title );
+		// Plain letters, digits and dashes only, so the link is easy to read and paste.
+		$slug = preg_replace( '/[^a-z0-9]+/', '-', strtolower( remove_accents( rawurldecode( $slug ) ) ) );
+		$slug = trim( substr( $slug, 0, 60 ), '-' );
+		return '' === $slug ? 'draft' : $slug;
+	}
+
+	/** The shareable URL: /preview/post-slug-code */
 	public static function get_link( WP_Post $post ): string {
 		$token = self::get_token( $post->ID );
 		if ( '' === $token ) {
 			return '';
 		}
 
-		if ( 'page' === $post->post_type ) {
-			$args = array( 'page_id' => $post->ID );
-		} elseif ( 'post' === $post->post_type ) {
-			$args = array( 'p' => $post->ID );
-		} else {
-			$args = array( 'p' => $post->ID, 'post_type' => $post->post_type );
-		}
-		$args[ self::QUERY_VAR ] = $token;
+		$path = self::link_slug( $post ) . '-' . $token;
 
-		$url = add_query_arg( $args, home_url( '/' ) );
+		if ( get_option( 'permalink_structure' ) ) {
+			$url = home_url( user_trailingslashit( self::settings()['base'] . '/' . $path ) );
+		} else {
+			$url = add_query_arg( self::QUERY_VAR, $path, home_url( '/' ) );
+		}
 
 		/** Filter the shareable preview URL. */
 		return (string) apply_filters( 'share_preview_link', $url, $post );
+	}
+
+	/** Find the post a code belongs to. */
+	public static function find_post_by_code( string $code ): ?WP_Post {
+		global $wpdb;
+		$post_id = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key IN ( %s, %s ) AND meta_value = %s LIMIT 1",
+				self::META_TOKEN,
+				self::META_LIVE,
+				$code
+			)
+		);
+		return $post_id ? get_post( $post_id ) : null;
 	}
 
 	/** A post can be shared if its type is on, it's been saved, and it isn't live yet. */
@@ -277,6 +328,10 @@ final class Share_Preview {
 
 	public static function revoke_on_publish( string $new_status, string $old_status, WP_Post $post ): void {
 		if ( 'publish' === $new_status && 'publish' !== $old_status ) {
+			$token = self::get_token( $post->ID );
+			if ( '' !== $token ) {
+				update_post_meta( $post->ID, self::META_LIVE, $token );
+			}
 			self::revoke_link( $post->ID );
 		}
 	}
@@ -541,28 +596,56 @@ final class Share_Preview {
 	 * Front end: show the preview
 	 * -------------------------------------------------------------- */
 
+	public static function add_rewrite_rule(): void {
+		$base = preg_quote( (string) self::settings()['base'], '#' );
+		add_rewrite_rule( '^' . $base . '/([^/]+)/([0-9]+)/?$', 'index.php?' . self::QUERY_VAR . '=$matches[1]&page=$matches[2]', 'top' );
+		add_rewrite_rule( '^' . $base . '/([^/]+)/?$', 'index.php?' . self::QUERY_VAR . '=$matches[1]', 'top' );
+	}
+
+	/** A new link address needs WordPress to rebuild its rewrite rules. */
+	public static function settings_changed( $old, $new ): void {
+		if ( ( $old['base'] ?? 'preview' ) !== ( $new['base'] ?? 'preview' ) ) {
+			delete_option( 'rewrite_rules' );
+		}
+	}
+
+	public static function activate(): void {
+		self::add_rewrite_rule();
+		flush_rewrite_rules();
+	}
+
+	public static function deactivate(): void {
+		flush_rewrite_rules();
+	}
+
 	public static function query_vars( array $vars ): array {
 		$vars[] = self::QUERY_VAR;
 		return $vars;
 	}
 
-	public static function maybe_preview( WP_Query $query ): void {
-		if ( ! $query->is_main_query() || '' === (string) $query->get( self::QUERY_VAR ) ) {
-			return;
+	/**
+	 * Turn /preview/post-slug-code into a normal single-post request.
+	 * Only the code matters: the slug is there to make the link readable,
+	 * so links keep working if the post's slug changes.
+	 */
+	public static function resolve_request( array $vars ): array {
+		if ( empty( $vars[ self::QUERY_VAR ] ) ) {
+			return $vars;
 		}
 
-		$token   = (string) $query->get( self::QUERY_VAR );
-		$post_id = absint( $query->get( 'p' ) ?: $query->get( 'page_id' ) );
-		$post    = $post_id ? get_post( $post_id ) : null;
+		self::send_robots_header();
 
-		// Once it's live, old preview links send people to the real page.
+		$value = strtolower( (string) $vars[ self::QUERY_VAR ] );
+		$code  = preg_match( '/(?:^|-)([a-z0-9]{' . self::CODE_LENGTH . '})$/', $value, $m ) ? $m[1] : '';
+		$post  = '' === $code ? null : self::find_post_by_code( $code );
+
+		// Once it's live, the link sends people to the real page.
 		if ( $post && 'publish' === $post->post_status && is_post_publicly_viewable( $post ) ) {
 			wp_safe_redirect( get_permalink( $post ), 302 );
 			exit;
 		}
 
-		$stored = $post ? self::get_token( $post->ID ) : '';
-		if ( ! $post || '' === $stored || ! hash_equals( $stored, $token ) ) {
+		if ( ! $post || ! hash_equals( self::get_token( $post->ID ), $code ) ) {
 			self::stop( __( 'This preview link isn\'t valid. It may have been turned off or replaced.', 'share-preview' ), 404 );
 		}
 
@@ -576,18 +659,50 @@ final class Share_Preview {
 
 		self::$previewing = $post->ID;
 
-		// Make sure the right post type is queried, even if the URL left it out.
-		$query->set( 'post_type', $post->post_type );
+		$new = 'page' === $post->post_type
+			? array( 'page_id' => $post->ID )
+			: array( 'p' => $post->ID, 'post_type' => $post->post_type );
+
+		// Keep the page number for posts split with a page break.
+		if ( ! empty( $vars['page'] ) ) {
+			$new['page'] = $vars['page'];
+		}
+
+		return $new;
+	}
+
+	public static function maybe_preview( WP_Query $query ): void {
+		if ( ! self::$previewing || ! $query->is_main_query() ) {
+			return;
+		}
+
+		$post = get_post( self::$previewing );
+
 		$query->set( 'post_status', self::PREVIEW_STATUSES );
 
 		add_filter( 'posts_results', array( __CLASS__, 'show_as_published' ), 10, 2 );
-		add_filter( 'wp_robots', 'wp_robots_no_robots' );
+		add_filter( 'wp_robots', array( __CLASS__, 'robots' ), 999 );
 		nocache_headers(); // send_headers has already run by this point.
 		add_filter( 'redirect_canonical', '__return_false' );
-		add_filter( 'wp_link_pages_link', array( __CLASS__, 'keep_token_on_page_links' ) );
+		add_filter( 'wp_link_pages_link', array( __CLASS__, 'keep_token_on_page_links' ), 10, 2 );
 
 		/** Fires when a shared preview is about to be shown. */
 		do_action( 'share_preview_show', $post );
+	}
+
+	/** Keep previews out of search engines, and don't let them follow links. */
+	public static function robots( array $robots ): array {
+		unset( $robots['follow'], $robots['index'], $robots['max-image-preview'] );
+		$robots['noindex']   = true;
+		$robots['nofollow']  = true;
+		$robots['noarchive'] = true;
+		return $robots;
+	}
+
+	private static function send_robots_header(): void {
+		if ( ! headers_sent() ) {
+			header( 'X-Robots-Tag: noindex, nofollow, noarchive', true );
+		}
 	}
 
 	/**
@@ -606,16 +721,18 @@ final class Share_Preview {
 		return $posts;
 	}
 
-	public static function keep_token_on_page_links( string $link ): string {
+	/** For posts split with a page break, point page links at the preview, not the draft. */
+	public static function keep_token_on_page_links( string $link, $page ): string {
 		$post = get_post( self::$previewing );
 		if ( ! $post ) {
 			return $link;
 		}
-		return (string) preg_replace_callback(
-			'/href=(["\'])(.*?)\1/',
-			static fn( $m ) => 'href=' . $m[1] . esc_url( add_query_arg( self::QUERY_VAR, self::get_token( $post->ID ), html_entity_decode( $m[2] ) ) ) . $m[1],
-			$link
-		);
+		$url  = self::get_link( $post );
+		$page = (int) $page;
+		if ( $page > 1 ) {
+			$url = get_option( 'permalink_structure' ) ? user_trailingslashit( trailingslashit( $url ) . $page ) : add_query_arg( 'page', $page, $url );
+		}
+		return (string) preg_replace( '/href=(["\'])(.*?)\1/', 'href="' . esc_url( $url ) . '"', $link, 1 );
 	}
 
 	private static function stop( string $message, int $status ): void {
@@ -628,4 +745,6 @@ final class Share_Preview {
 	}
 }
 
+register_activation_hook( __FILE__, array( 'Share_Preview', 'activate' ) );
+register_deactivation_hook( __FILE__, array( 'Share_Preview', 'deactivate' ) );
 Share_Preview::init();

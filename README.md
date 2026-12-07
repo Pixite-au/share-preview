@@ -6,13 +6,14 @@ It replaces Public Post Preview, whose links expire on a timer that's shared by 
 
 ## What it does
 
-- **One link per post.** Each link is a random token saved with the post, so it stays the same until you change it.
+- **Readable links.** Links look like `yoursite.com/preview/acme-homepage-k3f9x2ab7qmd`: the post's slug, then a 12-character code that can't be guessed. Only the code matters, so the link keeps working if the slug changes. You can change the word `preview` in **Settings → Share Preview**.
+- **One link per post.** The link stays the same until you change it.
 - **Expiry for each post.** 1, 3, 7, 14, 30 or 90 days, a date you pick, or never. A link lasts exactly as long as you set.
 - **Turn off or replace.** "Turn off link" stops it straight away. "New link" makes a new one and the old one stops working.
 - **Turns off on publish.** Once a post goes live, old preview links send people to the real page.
 - **Any post type.** Choose which types get previews in **Settings → Share Preview**. Only types with public pages are listed.
 - **See every link.** **Tools → Shared previews** lists every live link on the site, with a button to turn each one off.
-- **Kept private.** Preview pages are marked noindex and sent with no-cache headers.
+- **Kept out of search engines.** Preview pages send `noindex, nofollow, noarchive`, both in the page and as an `X-Robots-Tag` header, and tell caches not to store them.
 
 ## Using it
 
@@ -26,7 +27,8 @@ Old Public Post Preview links won't carry over. Deactivate that plugin, activate
 
 ## Notes
 
-- If your host or CDN caches every page (for example Cloudflare "Cache Everything"), exclude URLs containing `sp=` from the cache.
+- If your host or CDN caches every page (for example Cloudflare "Cache Everything"), exclude URLs starting with `/preview/` (or whatever word you chose) from the cache.
+- Sites with plain permalinks get links like `?sp=acme-homepage-k3f9x2ab7qmd` instead.
 - Uninstalling the plugin deletes its settings and every link.
 
 ## For developers
