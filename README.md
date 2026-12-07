@@ -11,8 +11,11 @@ It replaces Public Post Preview, whose links expire on a timer that's shared by 
 - **Expiry for each post.** 1, 3, 7, 14, 30 or 90 days, a date you pick, or never. A link lasts exactly as long as you set.
 - **Turn off or replace.** "Turn off link" stops it straight away. "New link" makes a new one and the old one stops working.
 - **Turns off on publish.** Once a post goes live, old preview links send people to the real page.
+- **Dies in the bin.** Trashing a post kills its link for good. Restoring it doesn't bring the link back.
+- **Safe with duplicate-post plugins.** A copy of a post doesn't inherit the original's link.
 - **Any post type.** Choose which types get previews in **Settings → Share Preview**. Only types with public pages are listed.
 - **See every link.** **Tools → Shared previews** lists every live link on the site, with a button to turn each one off.
+- **No canonical tag.** Previews don't claim an address, so nothing points search engines at a draft. Yoast, Rank Math, All in One SEO and SEOPress are told to leave the canonical and robots tags off too.
 - **Kept out of search engines.** Preview pages send `noindex, nofollow, noarchive`, both in the page and as an `X-Robots-Tag` header, and tell caches not to store them.
 
 ## Using it
