@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Share Preview
  * Description:       Share a link to an unpublished post, page or custom post type. Each link has its own expiry, or none, and can be revoked at any time.
- * Version:           1.1.0
+ * Version:           1.2.0
  * Requires at least: 6.5
  * Requires PHP:      8.0
  * Author:            Pixite
@@ -14,11 +14,12 @@ defined( 'ABSPATH' ) || exit;
 
 final class Share_Preview {
 
-	const VERSION      = '1.1.0';
+	const VERSION      = '1.2.0';
 	const OPTION       = 'share_preview_settings';
 	const META_TOKEN   = '_share_preview_token';
 	const META_EXPIRES = '_share_preview_expires'; // Unix timestamp. 0 means never.
 	const META_LIVE    = '_share_preview_published_code'; // Kept after publishing, only to redirect old links.
+	const META_OWNER   = '_share_preview_post_id'; // The post the link was made for. A duplicated post won't match.
 	const QUERY_VAR    = 'sp';
 	const CODE_LENGTH  = 12;
 
@@ -35,7 +36,7 @@ final class Share_Preview {
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue_assets' ) );
 		add_action( 'wp_ajax_share_preview', array( __CLASS__, 'ajax' ) );
 		add_action( 'admin_post_share_preview_revoke', array( __CLASS__, 'handle_list_revoke' ) );
-		add_action( 'transition_post_status', array( __CLASS__, 'revoke_on_publish' ), 10, 3 );
+		add_action( 'transition_post_status', array( __CLASS__, 'on_status_change' ), 10, 3 );
 		add_filter( 'display_post_states', array( __CLASS__, 'post_state' ), 10, 2 );
 		add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), array( __CLASS__, 'plugin_links' ) );
 
@@ -233,11 +234,23 @@ final class Share_Preview {
 		if ( $days < 1 || $days > 3650 ) {
 			return new WP_Error( 'sp_bad_expiry', __( 'Pick an expiry.', 'share-preview' ) );
 		}
-		return time() + $days * DAY_IN_SECONDS;
+		// Same time of day N days from now, in the site's time zone, so a
+		// daylight saving change doesn't make the link end an hour early or late.
+		return ( new DateTimeImmutable( 'now', wp_timezone() ) )->modify( '+' . $days . ' days' )->getTimestamp();
+	}
+
+	/**
+	 * Was the link data on this post made for this post? Duplicate-post
+	 * plugins copy every custom field, so a copy carries the original's
+	 * code. Without this check the copy's link would stay alive after the
+	 * original's was turned off.
+	 */
+	public static function owns_link( int $post_id ): bool {
+		return (int) get_post_meta( $post_id, self::META_OWNER, true ) === $post_id;
 	}
 
 	public static function get_token( int $post_id ): string {
-		return (string) get_post_meta( $post_id, self::META_TOKEN, true );
+		return self::owns_link( $post_id ) ? (string) get_post_meta( $post_id, self::META_TOKEN, true ) : '';
 	}
 
 	public static function get_expires( int $post_id ): int {
@@ -257,6 +270,8 @@ final class Share_Preview {
 		$token = self::new_code();
 		update_post_meta( $post_id, self::META_TOKEN, $token );
 		update_post_meta( $post_id, self::META_EXPIRES, $expires );
+		update_post_meta( $post_id, self::META_OWNER, $post_id );
+		delete_post_meta( $post_id, self::META_LIVE );
 		return $token;
 	}
 
@@ -309,15 +324,21 @@ final class Share_Preview {
 	/** Find the post a code belongs to. */
 	public static function find_post_by_code( string $code ): ?WP_Post {
 		global $wpdb;
-		$post_id = (int) $wpdb->get_var(
+		$ids = $wpdb->get_col(
 			$wpdb->prepare(
-				"SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key IN ( %s, %s ) AND meta_value = %s LIMIT 1",
+				"SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key IN ( %s, %s ) AND meta_value = %s LIMIT 20",
 				self::META_TOKEN,
 				self::META_LIVE,
 				$code
 			)
 		);
-		return $post_id ? get_post( $post_id ) : null;
+		// Copies of a post share its code; only the post it was made for counts.
+		foreach ( array_map( 'intval', $ids ) as $id ) {
+			if ( self::owns_link( $id ) ) {
+				return get_post( $id );
+			}
+		}
+		return null;
 	}
 
 	/** A post can be shared if its type is on, it's been saved, and it isn't live yet. */
@@ -326,13 +347,24 @@ final class Share_Preview {
 			&& in_array( $post->post_status, self::PREVIEW_STATUSES, true );
 	}
 
-	public static function revoke_on_publish( string $new_status, string $old_status, WP_Post $post ): void {
-		if ( 'publish' === $new_status && 'publish' !== $old_status ) {
+	public static function on_status_change( string $new_status, string $old_status, WP_Post $post ): void {
+		if ( $new_status === $old_status ) {
+			return;
+		}
+
+		// Published: the link stops showing the draft, but still redirects to the live page.
+		if ( 'publish' === $new_status ) {
 			$token = self::get_token( $post->ID );
 			if ( '' !== $token ) {
 				update_post_meta( $post->ID, self::META_LIVE, $token );
 			}
 			self::revoke_link( $post->ID );
+		}
+
+		// Trashed: the link dies for good, so restoring the post doesn't bring it back.
+		if ( 'trash' === $new_status ) {
+			self::revoke_link( $post->ID );
+			delete_post_meta( $post->ID, self::META_LIVE );
 		}
 	}
 
@@ -529,7 +561,7 @@ final class Share_Preview {
 				'order'          => 'DESC',
 			)
 		);
-		$posts = array_filter( $posts, static fn( $p ) => current_user_can( 'edit_post', $p->ID ) );
+		$posts = array_filter( $posts, static fn( $p ) => '' !== self::get_token( $p->ID ) && current_user_can( 'edit_post', $p->ID ) );
 		?>
 		<div class="wrap">
 			<h1><?php esc_html_e( 'Shared previews', 'share-preview' ); ?></h1>
@@ -684,6 +716,7 @@ final class Share_Preview {
 		add_filter( 'wp_robots', array( __CLASS__, 'robots' ), 999 );
 		nocache_headers(); // send_headers has already run by this point.
 		add_filter( 'redirect_canonical', '__return_false' );
+		self::remove_canonical_tags();
 		add_filter( 'wp_link_pages_link', array( __CLASS__, 'keep_token_on_page_links' ), 10, 2 );
 
 		/** Fires when a shared preview is about to be shown. */
@@ -697,6 +730,34 @@ final class Share_Preview {
 		$robots['nofollow']  = true;
 		$robots['noarchive'] = true;
 		return $robots;
+	}
+
+	/**
+	 * A preview has no real address yet, so it shouldn't claim one.
+	 * Removes WordPress's canonical and shortlink tags (the shortlink shows
+	 * the post ID), and asks the common SEO plugins to do the same and to
+	 * keep our noindex, nofollow.
+	 */
+	private static function remove_canonical_tags(): void {
+		remove_action( 'wp_head', 'rel_canonical' );
+		remove_action( 'wp_head', 'wp_shortlink_wp_head', 10 );
+		remove_action( 'template_redirect', 'wp_shortlink_header', 11 );
+		remove_action( 'wp_head', 'rest_output_link_wp_head', 10 );
+		remove_action( 'template_redirect', 'rest_output_link_header', 11 );
+		add_filter( 'get_canonical_url', '__return_false', 999 );
+
+		// Yoast SEO.
+		add_filter( 'wpseo_canonical', '__return_false', 999 );
+		add_filter( 'wpseo_opengraph_url', '__return_false', 999 );
+		add_filter( 'wpseo_robots', static fn() => 'noindex, nofollow, noarchive', 999 );
+		// Rank Math.
+		add_filter( 'rank_math/frontend/canonical', '__return_false', 999 );
+		add_filter( 'rank_math/frontend/robots', static fn() => array( 'index' => 'noindex', 'follow' => 'nofollow', 'archive' => 'noarchive' ), 999 );
+		// All in One SEO.
+		add_filter( 'aioseo_canonical_url', '__return_empty_string', 999 );
+		add_filter( 'aioseo_robots_meta', static fn() => array( 'noindex' => 'noindex', 'nofollow' => 'nofollow', 'noarchive' => 'noarchive' ), 999 );
+		// SEOPress.
+		add_filter( 'seopress_titles_canonical', '__return_empty_string', 999 );
 	}
 
 	private static function send_robots_header(): void {
